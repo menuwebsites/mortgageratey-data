@@ -1,0 +1,43 @@
+name: Refresh FRED rate snapshots
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 14 * * *"
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch FRED observations
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: |
+          set -e
+          mkdir -p data
+          for s in MORTGAGE30US MORTGAGE15US OBMMIC30YF OBMMIC15YF OBMMIJUMBO30YF OBMMIFHA30YF OBMMIVA30YF OBMMIUSDA30YF; do
+            curl -s -m 60 "https://api.stlouisfed.org/fred/series/observations?series_id=$s&api_key=$FRED_API_KEY&file_type=json&limit=100000" -o /tmp/$s.json
+            python3 - "$s" <<'PY'
+          import json, sys
+          s = sys.argv[1]
+          raw = json.load(open(f"/tmp/{s}.json"))
+          obs = []
+          for o in raw.get("observations", []):
+              v = o.get("value")
+              try:
+                  obs.append([o["date"], float(v)])
+              except (TypeError, ValueError):
+                  continue
+          if not obs:
+              raise SystemExit(f"no observations for {s}")
+          json.dump({"series": s, "source": "FRED (Federal Reserve Bank of St. Louis)", "observations": obs}, open(f"data/rates-{s}.json", "w"))
+          print(s, len(obs), obs[-1])
+          PY
+          done
+      - name: Commit snapshots
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if git diff --cached --quiet; then echo "no changes"; else git commit -m "Refresh FRED rate snapshots" && git push; fi
